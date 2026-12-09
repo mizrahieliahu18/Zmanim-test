@@ -1,0 +1,88 @@
+name: Compare public Hebcal calendar 2027
+on:
+  push:
+    paths:
+      - '.github/workflows/compare-calendar.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TZ: America/Mexico_City
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install pinned public packages
+        run: npm install --ignore-scripts --no-audit --no-fund @hebcal/core@5.10.1 @hebcal/learning@6.4.3
+      - name: Compare dates and public calendar events
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import {HDate,HebrewCalendar,Location,Zmanim} from '@hebcal/core';
+          import fs from 'node:fs';
+          const query=async(kind,p)=>{
+            const u=new URL('https://www.hebcal.com/'+kind);u.search=new URLSearchParams(p);
+            const res=await fetch(u,{signal:AbortSignal.timeout(20000),redirect:'error'});
+            if(!res.ok)throw Error(kind+' HTTP '+res.status);
+            return await res.json();
+          };
+          const months=['Nisan','Iyyar','Sivan','Tamuz','Av','Elul','Tishrei','Cheshvan','Kislev','Tevet','Shvat','Adar','Adar II'];
+          const norm=s=>String(s).toLowerCase().replace(/[^a-z0-9]/g,'').replace(/^iyyar$/,'iyar').replace(/^shvat$/,'shevat').replace(/^tishrei$/,'tishri');
+          const civil=s=>new Date(...s.split('-').map((v,i)=>Number(v)-(i===1?1:0)));
+          const fmt=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+          const report={year:2027,dates:{count:0,mismatches:[]},calendar:{apiCount:0,localCount:0,missing:[],extra:[]},weekly:{count:0,mismatches:[]},publicationAllowed:false,source:'Hebcal.com (CC BY 4.0)'};
+          const loc=new Location(19.42847,-99.12766,false,'America/Mexico_City','Mexico City','MX');
+          const nau=new Location(19.4779,-99.2386,false,'America/Mexico_City','Naucalpan','MX');
+          const eventKey=(category,desc,date)=>[category,desc,date].join('|');
+          function localKey(e){
+            const cat=e.getCategories()[0], date=e.eventTime?Zmanim.formatISOWithTimeZone('America/Mexico_City',e.eventTime).slice(0,16):fmt(e.getDate().greg());
+            return eventKey(cat,e.getDesc(),date);
+          }
+          function apiKey(e){return eventKey(e.category,e.title_orig??e.title,e.date.slice(0,16));}
+          function diff(a,b){const counts=new Map();for(const k of b)counts.set(k,(counts.get(k)??0)+1);return a.filter(k=>{const n=counts.get(k)??0;if(n){counts.set(k,n-1);return false;}return true;});}
+          for(let m=1;m<=12;m++){
+            const start='2027-'+String(m).padStart(2,'0')+'-01',end=fmt(new Date(2027,m,0));
+            const cv=await query('converter',{cfg:'json',start,end,g2h:'1'});
+            if(!cv.hdates)throw Error('missing hdates');
+            for(let d=civil(start);d<=civil(end);d.setDate(d.getDate()+1)){
+              const iso=fmt(d),v=cv.hdates[iso],h=new HDate(d);
+              if(!v)throw Error('missing '+iso);
+              report.dates.count++;
+              if(v.hy!==h.getFullYear()||v.hd!==h.getDate()||norm(v.hm)!==norm(h.getMonthName()))report.dates.mismatches.push({date:iso,api:[v.hy,v.hm,v.hd],local:[h.getFullYear(),h.getMonthName(),h.getDate()]});
+            }
+            const api=await query('hebcal',{v:'1',cfg:'json',maj:'on',min:'on',mod:'on',nx:'on',month:'x',ss:'on',mf:'on',c:'on',geo:'geoname',geonameid:'3530597',M:'on',s:'on',start,end,lg:'es'});
+            if(!Array.isArray(api.items))throw Error('missing items');
+            const local=HebrewCalendar.calendar({start:civil(start),end:civil(end),location:loc,candlelighting:true,candleLightingMins:18,havdalahDeg:8.5,sedrot:true,il:false});
+            const categories=['holiday','parashat','roshchodesh','candles','havdalah','zmanim'];
+            const a=api.items.filter(e=>categories.includes(e.category)).map(apiKey);
+            const b=local.filter(e=>categories.includes(e.getCategories()[0])).map(localKey);
+            report.calendar.apiCount+=a.length;report.calendar.localCount+=b.length;
+            report.calendar.missing.push(...diff(a,b));report.calendar.extra.push(...diff(b,a));
+            await new Promise(r=>setTimeout(r,350));
+          }
+          for(let d=new Date(2027,0,1);d.getFullYear()===2027;d.setDate(d.getDate()+7)){
+            const iso=fmt(d);
+            const api=await query('shabbat',{cfg:'json',m:'45',gy:String(d.getFullYear()),gm:String(d.getMonth()+1),gd:String(d.getDate()),lg:'es',latitude:'19.4779',longitude:'-99.2386',tzid:'America/Mexico_City'});
+            if(!Array.isArray(api.items))throw Error('weekly missing items');
+            const end=new Date(d);end.setDate(end.getDate()+1);
+            const local=HebrewCalendar.calendar({start:d,end,location:nau,candlelighting:true,candleLightingMins:18,havdalahMins:45,sedrot:true,il:false});
+            const cats=['candles','havdalah'];
+            const a=api.items.filter(e=>cats.includes(e.category)&&[iso,fmt(end)].includes(e.date.slice(0,10))).map(e=>e.category+'|'+e.date.slice(0,16));
+            const b=local.filter(e=>cats.includes(e.getCategories()[0])).map(e=>e.getCategories()[0]+'|'+Zmanim.formatISOWithTimeZone('America/Mexico_City',e.eventTime).slice(0,16));
+            report.weekly.count+=a.length;
+            const missing=diff(a,b),extra=diff(b,a);if(missing.length||extra.length)report.weekly.mismatches.push({week:iso,missing,extra});
+            await new Promise(r=>setTimeout(r,350));
+          }
+          fs.writeFileSync('hebcal-audit-2027.json',JSON.stringify(report,null,2));
+          console.log(JSON.stringify({dates:report.dates.count,dateDifferences:report.dates.mismatches.length,calendarApi:report.calendar.apiCount,calendarLocal:report.calendar.localCount,missing:report.calendar.missing.length,extra:report.calendar.extra.length,weeklyTimes:report.weekly.count,weeklyDifferences:report.weekly.mismatches.length,publicationAllowed:false}));
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: public-hebcal-comparison-2027
+          path: hebcal-audit-2027.json
+          retention-days: 7
