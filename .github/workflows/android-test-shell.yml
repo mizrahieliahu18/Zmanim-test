@@ -27,7 +27,7 @@ jobs:
           A="$ANDROID_HOME/platforms/android-35/android.jar"
           mkdir -p src/org/zmanim/audit classes dex assets out
           cat > AndroidManifest.xml <<'XML'
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.zmanim.audit" android:versionCode="100" android:versionName="1.0-RC1-test">
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.zmanim.audit" android:versionCode="101" android:versionName="1.0-RC2-test">
             <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35"/>
             <application android:label="Zmanim Prueba" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:usesCleartextTraffic="false">
               <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
@@ -81,6 +81,21 @@ jobs:
           (cd dex && zip -q ../out/shell-unsigned.apk classes.dex)
           cp "$B/lib/apksigner.jar" out/apksigner.jar
           "$B/aapt2" dump badging out/shell-unsigned.apk
+      - name: Retrieve public follow-up dates
+        run: |
+          python3 - <<'PY'
+          import urllib.request,urllib.parse,json,time
+          dates=['2026-12-15','2026-12-16','2026-12-18','2026-12-19','2026-12-27','2029-07-27','2029-07-28','2029-07-29','2032-07-23','2032-07-24','2032-07-25','2035-04-26','2035-04-27','2035-04-28']
+          result={}
+          for date in dates:
+              y,m,d=date.split('-')
+              url='https://www.hebcal.com/shabbat?'+urllib.parse.urlencode(dict(cfg='json',m=45,gy=y,gm=m,gd=d,lg='es',latitude=19.4779,longitude=-99.2386,tzid='America/Mexico_City'))
+              with urllib.request.urlopen(url,timeout=20) as r: items=json.load(r)['items']
+              assert isinstance(items,list) and items and all(x.get('title') and x.get('date') and x.get('category') for x in items)
+              result[date]=items
+              time.sleep(.5)
+          with open('out/public-followup.json','w') as f: json.dump(dict(source='Hebcal.com (CC BY 4.0)',responses=result),f,ensure_ascii=False)
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: generic-android-shell
