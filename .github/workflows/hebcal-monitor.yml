@@ -1,0 +1,44 @@
+name: Monitor public Hebcal reference
+on:
+  schedule:
+    - cron: '17 14 * * 1'
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/hebcal-monitor.yml'
+permissions:
+  contents: read
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check known public reference hashes
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import {createHash} from 'node:crypto';
+          const stable=x=>Array.isArray(x)?x.map(stable):x!==null&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,stable(x[k])])):x;
+          const cases=[
+            ['shabbat','https://www.hebcal.com/shabbat?cfg=json&m=45&gy=2026&gm=12&gd=11&lg=es&latitude=19.4779&longitude=-99.2386&tzid=America%2FMexico_City','ba43eae7394d8ef9a4bb8e04e6b3d5bbf2a597b3763c401bb546909e35a23d57'],
+            ['hebcal','https://www.hebcal.com/hebcal?v=1&cfg=json&maj=on&min=on&mod=on&nx=on&month=x&ss=on&mf=on&c=on&geo=geoname&geonameid=3530597&M=on&s=on&start=2026-12-01&end=2026-12-31&lg=es','a941959be47009d69c024cdcab732fd66d54bfde0187977d65208caa7f547b24'],
+            ['converter','https://www.hebcal.com/converter?cfg=json&start=2026-12-01&end=2026-12-31&g2h=1','41aed63db37979120c135e6a7f8e4e62cbb5dffdedda76c4c6fe73ffa08f8367']
+          ];
+          let issues=0;
+          for(const [kind,url,expected] of cases){
+            try{
+              const r=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(20000)});
+              if(!r.ok)throw Error('HTTP '+r.status);
+              const j=await r.json(),v=kind==='converter'?j.hdates:j.items;
+              if(kind==='converter'?(!v||Object.keys(v).length!==31):(!Array.isArray(v)||!v.length))throw Error('Incomplete response');
+              const observed=createHash('sha256').update(JSON.stringify(stable(v))).digest('hex');
+              const changed=observed!==expected;
+              if(changed)issues++;
+              console.log(JSON.stringify({kind,status:changed?'CHANGE_REVIEW':'UNCHANGED_REFERENCE',expected,observed,publicationAllowed:false}));
+            }catch(e){issues++;console.log(JSON.stringify({kind,status:'SOURCE_ERROR',error:e.message,publicationAllowed:false}));}
+          }
+          if(issues)process.exitCode=1;
+          JS
