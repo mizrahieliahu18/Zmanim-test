@@ -1,0 +1,47 @@
+name: Export public Hebcal reference for local audit
+on:
+  push:
+    paths:
+      - '.github/workflows/export-public-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Export public calendar data
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          const query=async(kind,p)=>{
+            const u=new URL('https://www.hebcal.com/'+kind);u.search=new URLSearchParams(p);
+            const r=await fetch(u,{signal:AbortSignal.timeout(20000),redirect:'error'});
+            if(!r.ok)throw Error('HTTP '+r.status);
+            const j=await r.json();
+            if(!Array.isArray(j.items)||!j.items.length)throw Error('Missing items');
+            return j.items;
+          };
+          const fmt=d=>d.toISOString().slice(0,10);
+          const monthly=[],weekly=[];
+          for(let m=1;m<=12;m++){
+            const start='2027-'+String(m).padStart(2,'0')+'-01',end=fmt(new Date(Date.UTC(2027,m,0)));
+            monthly.push({start,end,items:await query('hebcal',{v:'1',cfg:'json',maj:'on',min:'on',mod:'on',nx:'on',month:'x',ss:'on',mf:'on',c:'on',geo:'geoname',geonameid:'3530597',M:'on',s:'on',start,end,lg:'es'})});
+            await new Promise(r=>setTimeout(r,400));
+          }
+          for(let d=new Date(Date.UTC(2027,0,1));d.getUTCFullYear()===2027;d.setUTCDate(d.getUTCDate()+7)){
+            weekly.push({date:fmt(d),items:await query('shabbat',{cfg:'json',m:'45',gy:String(d.getUTCFullYear()),gm:String(d.getUTCMonth()+1),gd:String(d.getUTCDate()),lg:'es',latitude:'19.4779',longitude:'-99.2386',tzid:'America/Mexico_City'})});
+            await new Promise(r=>setTimeout(r,400));
+          }
+          fs.writeFileSync('public-reference-2027.json',JSON.stringify({source:'Hebcal.com',license:'CC BY 4.0',monthly,weekly},null,2));
+          console.log('Months '+monthly.length+' weekly queries '+weekly.length);
+          JS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: public-reference-2027
+          path: public-reference-2027.json
+          retention-days: 7
