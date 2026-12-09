@@ -1,0 +1,45 @@
+name: Verify exceptional calendar dates
+on:
+  push:
+    paths:
+      - '.github/workflows/exceptional-dates.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Retrieve public reference responses
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          const dates=['2026-12-08','2026-12-09','2026-12-11','2026-12-12','2026-12-20','2027-01-23','2027-03-22','2027-03-23','2027-03-24','2027-04-21','2027-04-22','2027-04-23','2027-04-24','2027-04-27','2027-04-28','2027-04-29','2027-06-10','2027-06-11','2027-06-12','2027-06-15','2027-08-11','2027-08-12','2027-10-01','2027-10-02','2027-10-03','2027-10-04','2027-10-10','2027-10-11','2027-10-15','2027-10-16','2027-10-17','2027-10-22','2027-10-23','2027-10-24','2027-12-30','2027-12-31','2028-01-01','2029-07-20','2029-07-21','2029-07-22','2035-04-19','2035-04-20','2035-04-21'];
+          const out={source:'Hebcal.com',license:'CC BY 4.0',responses:{},errors:[]};
+          for(const date of dates){
+            try{
+              const [gy,gm,gd]=date.split('-');
+              const u=new URL('https://www.hebcal.com/shabbat');
+              u.search=new URLSearchParams({cfg:'json',m:'45',gy,gm,gd,lg:'es',latitude:'19.4779',longitude:'-99.2386',tzid:'America/Mexico_City'});
+              const r=await fetch(u,{signal:AbortSignal.timeout(20000),redirect:'error'});
+              if(!r.ok)throw Error('HTTP '+r.status);
+              const j=await r.json();
+              if(!Array.isArray(j.items)||!j.items.length)throw Error('Missing items');
+              out.responses[date]=j.items;
+            }catch(e){out.errors.push({date,error:e.message});}
+            await new Promise(r=>setTimeout(r,500));
+          }
+          fs.writeFileSync('exceptional-dates.json',JSON.stringify(out,null,2));
+          console.log(JSON.stringify({requested:dates.length,received:Object.keys(out.responses).length,errors:out.errors}));
+          if(out.errors.length)process.exitCode=1;
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: exceptional-public-dates
+          path: exceptional-dates.json
+          retention-days: 7
