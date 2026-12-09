@@ -1,0 +1,85 @@
+name: Build generic offline Android test shell
+on:
+  push:
+    paths:
+      - '.github/workflows/android-test-shell.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  shell:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Compile generic shell with no institutional data
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' >/dev/null
+          B="$ANDROID_HOME/build-tools/35.0.0"
+          A="$ANDROID_HOME/platforms/android-35/android.jar"
+          mkdir -p src/org/zmanim/audit classes dex assets out
+          cat > AndroidManifest.xml <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.zmanim.audit" android:versionCode="100" android:versionName="1.0-RC1-test">
+            <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35"/>
+            <application android:label="Zmanim Prueba" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:usesCleartextTraffic="false">
+              <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
+                <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          XML
+          cat > src/org/zmanim/audit/MainActivity.java <<'JAVA'
+          package org.zmanim.audit;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.graphics.Color;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import android.webkit.WebResourceRequest;
+          import android.view.View;
+          import android.view.WindowInsets;
+          import android.widget.FrameLayout;
+          public final class MainActivity extends Activity {
+            @Override public void onCreate(Bundle b) {
+              super.onCreate(b);
+              FrameLayout root = new FrameLayout(this);
+              root.setBackgroundColor(Color.rgb(245,247,250));
+              WebView w = new WebView(this);
+              root.addView(w,new FrameLayout.LayoutParams(-1,-1));
+              root.setOnApplyWindowInsetsListener((v,insets)->{
+                if(android.os.Build.VERSION.SDK_INT>=30) {
+                  android.graphics.Insets i=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
+                  v.setPadding(i.left,i.top,i.right,i.bottom);
+                } else v.setPadding(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetTop(),insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());
+                return insets;
+              });
+              setContentView(root); root.requestApplyInsets();
+              getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+              w.getSettings().setJavaScriptEnabled(true);
+              w.getSettings().setAllowFileAccess(false);
+              w.getSettings().setAllowContentAccess(false);
+              w.getSettings().setBlockNetworkLoads(true);
+              w.setWebViewClient(new WebViewClient(){
+                @Override public boolean shouldOverrideUrlLoading(WebView view,WebResourceRequest request){return true;}
+              });
+              w.loadUrl("file:///android_asset/index.html");
+            }
+          }
+          JAVA
+          echo '<html><body>Generic test shell. No institutional data included.</body></html>' > assets/index.html
+          javac -source 8 -target 8 -classpath "$A" -d classes src/org/zmanim/audit/MainActivity.java
+          "$B/d8" --lib "$A" --min-api 24 --output dex $(find classes -name '*.class')
+          "$B/aapt2" link -o out/shell-unsigned.apk --manifest AndroidManifest.xml -I "$A" -A assets
+          (cd dex && zip -q ../out/shell-unsigned.apk classes.dex)
+          cp "$B/lib/apksigner.jar" out/apksigner.jar
+          "$B/aapt2" dump badging out/shell-unsigned.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: generic-android-shell
+          path: out/
+          retention-days: 7
