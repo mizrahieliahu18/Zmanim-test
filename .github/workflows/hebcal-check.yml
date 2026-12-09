@@ -1,0 +1,57 @@
+name: Verify public Hebcal dependencies
+on:
+  push:
+    paths:
+      - '.github/workflows/hebcal-check.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Download pinned public packages
+        shell: bash
+        run: |
+          mkdir public-deps
+          cd public-deps
+          printf '%s\n' '{"name":"hebcal-compat-check","private":true,"version":"1.0.0","dependencies":{"@hebcal/core":"5.10.1","@hebcal/learning":"6.4.3"}}' > package.json
+          npm install --ignore-scripts --no-audit --no-fund
+          npm ls --all
+      - name: Check imports and versions
+        working-directory: public-deps
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import * as core from '@hebcal/core';
+          import '@hebcal/learning';
+          import fs from 'node:fs';
+          const lock=JSON.parse(fs.readFileSync('package-lock.json','utf8'));
+          const expected={'@hebcal/core':'5.10.1','@hebcal/learning':'6.4.3'};
+          for (const [name,version] of Object.entries(expected)) {
+            const actual=lock.packages['node_modules/'+name]?.version;
+            if(actual!==version) throw new Error(name+' version mismatch: '+actual);
+            console.log(name+' '+actual);
+          }
+          for (const name of ['Zmanim','GeoLocation','HDate','HebrewCalendar','DailyLearning','Location']) {
+            if(!core[name]) throw new Error('Missing export: '+name);
+            console.log('OK '+name);
+          }
+          console.log('Public dependencies loaded. This is not a calendar certification.');
+          JS
+      - name: Prepare portable dependency archive
+        if: always()
+        shell: bash
+        run: |
+          tar -czf public-deps.tar.gz -C public-deps .
+      - name: Upload public dependencies
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hebcal-public-dependencies
+          path: public-deps.tar.gz
+          retention-days: 1
