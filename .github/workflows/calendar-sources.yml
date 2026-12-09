@@ -1,0 +1,77 @@
+name: Verify live calendar sources
+on:
+  push:
+    paths:
+      - '.github/workflows/calendar-sources.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Read-only source checks (no source payloads published)
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import {createHash} from 'node:crypto';
+          const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+          const obj=x=>x!==null&&typeof x==='object'&&!Array.isArray(x);
+          const str=x=>typeof x==='string'&&x.trim().length>0;
+          const assert=(x,m)=>{if(!x)throw Error(m)};
+          const months=['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
+          const stable=x=>Array.isArray(x)?x.map(stable):obj(x)?Object.fromEntries(Object.keys(x).sort().map(k=>[k,stable(x[k])])):x;
+          const queries=[
+            ['shabbat','https://www.hebcal.com/shabbat?cfg=json&m=45&gy=2026&gm=12&gd=11&lg=es&latitude=19.4779&longitude=-99.2386&tzid=America%2FMexico_City'],
+            ['hebcal','https://www.hebcal.com/hebcal?v=1&cfg=json&maj=on&min=on&mod=on&nx=on&month=x&ss=on&mf=on&c=on&geo=geoname&geonameid=3530597&M=on&s=on&start=2026-12-01&end=2026-12-31&lg=es'],
+            ['converter','https://www.hebcal.com/converter?cfg=json&start=2026-12-01&end=2026-12-31&g2h=1'],
+            ['levana','https://calateret.herokuapp.com/api/v1/getLevana']
+          ];
+          let failures=0;
+          for(const [kind,url] of queries){
+            try{
+              const res=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(20000),headers:{accept:'application/json'}});
+              assert(res.ok,'HTTP '+res.status);
+              let size=0;const chunks=[];
+              for await(const c of res.body){size+=c.length;assert(size<=8*1024*1024,'Response too large');chunks.push(Buffer.from(c));}
+              const p=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+              assert(obj(p),'Invalid object');
+              const out={source:kind,http:res.status,bytes:size,publicationAllowed:false};
+              if(kind==='levana'){
+                assert(Array.isArray(p.data),'Missing data array');
+                const records=new Map(), counts={}; let historical=0;
+                for(const x of p.data){
+                  assert(obj(x),'Invalid record');
+                  if(Object.hasOwn(x,'json')&&!Object.hasOwn(x,'year')){assert(obj(x.json),'Invalid legacy record');historical++;continue;}
+                  assert(typeof x.year==='string'&&/^\d{4}$/.test(x.year)&&months.includes(x.monthEspanol)&&[x.monthHeb,x.molad,x.comienza,x.termina?.lejatjila].every(str)&&obj(x.termina),'Incomplete monthly record');
+                  assert(!Object.hasOwn(x.termina,'bediabad')||x.termina.bediabad===null||typeof x.termina.bediabad==='string','Invalid optional field');
+                  const k=x.year+'-'+String(months.indexOf(x.monthEspanol)+1).padStart(2,'0');
+                  assert(!records.has(k),'Duplicate month');
+                  const r={year:x.year,monthEspanol:x.monthEspanol,monthHeb:x.monthHeb,molad:x.molad,comienza:x.comienza,termina:{lejatjila:x.termina.lejatjila}};
+                  if(Object.hasOwn(x.termina,'bediabad'))r.termina.bediabad=x.termina.bediabad;
+                  records.set(k,r);counts[x.year]=(counts[x.year]||0)+1;
+                }
+                assert(records.size>0,'Empty data');
+                Object.assign(out,{records:records.size,counts,historical,normalizedHash:hash([...records].sort(([a],[b])=>a.localeCompare(b)))});
+              }else if(kind==='converter'){
+                assert(obj(p.hdates),'Missing hdates');
+                for(let d=1;d<=31;d++)assert(obj(p.hdates['2026-12-'+String(d).padStart(2,'0')]),'Missing date '+d);
+                Object.assign(out,{days:Object.keys(p.hdates).length,normalizedHash:hash(stable(p.hdates))});
+              }else{
+                assert(Array.isArray(p.items)&&p.items.length>0,'Missing items');
+                assert(p.items.every(x=>obj(x)&&[x.title,x.category,x.date].every(str)),'Malformed item');
+                Object.assign(out,{items:p.items.length,normalizedHash:hash(stable(p.items)),resolvedLocation:{latitude:p.location?.latitude,longitude:p.location?.longitude,tzid:p.location?.tzid},categories:[...new Set(p.items.map(x=>x.category))]});
+                if(kind==='shabbat'){
+                  out.times=p.items.filter(x=>['candles','havdalah'].includes(x.category)).map(x=>({category:x.category,date:x.date}));
+                  assert(out.times.some(x=>x.category==='candles'&&x.date.startsWith('2026-12-11'))&&out.times.some(x=>x.category==='havdalah'&&x.date.startsWith('2026-12-12')),'Expected weekend missing');
+                }
+              }
+              console.log(JSON.stringify({...out,status:'PASS'}));
+            }catch(e){failures++;console.log(JSON.stringify({source:kind,status:'FAIL',error:String(e.message),publicationAllowed:false}));}
+          }
+          if(failures)process.exitCode=1;
+          JS
