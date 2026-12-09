@@ -1,0 +1,41 @@
+name: Public reference for year boundary
+on:
+  push:
+    paths:
+      - '.github/workflows/year-boundary.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Retrieve exact next-week references
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          const responses={};
+          for(let i=1;i<=7;i++){
+            const date='2028-01-'+String(i).padStart(2,'0');
+            const [gy,gm,gd]=date.split('-');
+            const u=new URL('https://www.hebcal.com/shabbat');
+            u.search=new URLSearchParams({cfg:'json',m:'45',gy,gm,gd,lg:'es',latitude:'19.4779',longitude:'-99.2386',tzid:'America/Mexico_City'});
+            const r=await fetch(u,{signal:AbortSignal.timeout(15000),redirect:'error'});
+            if(!r.ok)throw Error('HTTP '+r.status);
+            const j=await r.json();
+            if(!Array.isArray(j.items)||!j.items.length||j.items.some(x=>!x.title||!x.date||!x.category))throw Error('Invalid items');
+            responses[date]=j.items;
+            await new Promise(r=>setTimeout(r,500));
+          }
+          fs.writeFileSync('boundary.json',JSON.stringify({source:'Hebcal.com (CC BY 4.0)',responses}));
+          console.log('7 public responses retrieved');
+          JS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: year-boundary-public
+          path: boundary.json
+          retention-days: 7
