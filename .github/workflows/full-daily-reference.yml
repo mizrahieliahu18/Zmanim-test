@@ -1,0 +1,49 @@
+name: Complete public daily calendar reference
+on:
+  push:
+    paths:
+      - '.github/workflows/full-daily-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Retrieve missing exact-date public responses
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          const already=new Set('01-01 01-08 01-15 01-22 01-23 01-29 02-05 02-12 02-19 02-26 03-05 03-12 03-19 03-22 03-23 03-24 03-26 04-02 04-09 04-16 04-21 04-22 04-23 04-24 04-27 04-28 04-29 04-30 05-07 05-14 05-21 05-28 06-04 06-10 06-11 06-12 06-15 06-18 06-25 07-02 07-09 07-16 07-23 07-30 08-06 08-11 08-12 08-13 08-20 08-27 09-03 09-10 09-17 09-24 10-01 10-02 10-03 10-04 10-08 10-10 10-11 10-15 10-16 10-17 10-22 10-23 10-24 10-29 11-05 11-12 11-19 11-26 12-03 12-10 12-17 12-24 12-30 12-31'.split(' '));
+          const dates=[];
+          for(let t=Date.UTC(2027,0,1);t<Date.UTC(2028,0,1);t+=86400000){const d=new Date(t).toISOString().slice(0,10);if(!already.has(d.slice(5)))dates.push(d);}
+          dates.push('2032-07-16','2032-07-17','2032-07-18');
+          const out={source:'Hebcal.com',license:'CC BY 4.0',responses:{},errors:[]};
+          for(let i=0;i<dates.length;i+=2){
+            await Promise.all(dates.slice(i,i+2).map(async date=>{
+              try{
+                const [gy,gm,gd]=date.split('-'),u=new URL('https://www.hebcal.com/shabbat');
+                u.search=new URLSearchParams({cfg:'json',m:'45',gy,gm,gd,lg:'es',latitude:'19.4779',longitude:'-99.2386',tzid:'America/Mexico_City'});
+                const r=await fetch(u,{signal:AbortSignal.timeout(15000),redirect:'error'});
+                if(!r.ok)throw Error('HTTP '+r.status);
+                const j=await r.json();
+                if(!Array.isArray(j.items)||!j.items.length||j.items.some(x=>!x.title||!x.date||!x.category))throw Error('Invalid items');
+                out.responses[date]=j.items;
+              }catch(e){out.errors.push({date,error:e.message});}
+            }));
+            await new Promise(r=>setTimeout(r,500));
+          }
+          fs.writeFileSync('daily-reference.json',JSON.stringify(out,null,2));
+          console.log(JSON.stringify({requested:dates.length,received:Object.keys(out.responses).length,errors:out.errors}));
+          if(out.errors.length)process.exitCode=1;
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: remaining-public-daily-reference
+          path: daily-reference.json
+          retention-days: 7
