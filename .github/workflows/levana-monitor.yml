@@ -1,0 +1,56 @@
+name: Monitor institutional lunar calendar source
+on:
+  schedule:
+    - cron: '41 14 * * 1'
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/levana-monitor.yml'
+permissions:
+  contents: read
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate reference without exposing source records
+        run: |
+          node --input-type=module <<'JS'
+          import {createHash} from 'node:crypto';
+          const months=['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
+          const isText=x=>typeof x==='string'&&x.trim().length>0;
+          const isObject=x=>x!==null&&typeof x==='object'&&!Array.isArray(x);
+          const baseline='9997e3709280bf95b57f995a69fbef3838f2b7c238bae20675a23db188419292';
+          try {
+            const r=await fetch('https://calateret.herokuapp.com/api/v1/getLevana',{redirect:'error',signal:AbortSignal.timeout(20000),headers:{accept:'application/json'}});
+            if(!r.ok)throw Error('HTTP '+r.status);
+            let bytes=0;const chunks=[];
+            for await(const c of r.body){bytes+=c.length;if(bytes>8*1024*1024)throw Error('Response too large');chunks.push(Buffer.from(c));}
+            const j=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            if(!Array.isArray(j.data))throw Error('Missing records');
+            const records=new Map();
+            for(const x of j.data){
+              if(!isObject(x))throw Error('Invalid record');
+              if(Object.hasOwn(x,'json')&&!Object.hasOwn(x,'year')){if(!isObject(x.json))throw Error('Invalid legacy record');continue;}
+              if(typeof x.year!=='string'||!/^\d{4}$/.test(x.year)||!months.includes(x.monthEspanol)||![x.monthHeb,x.molad,x.comienza,x.termina?.lejatjila].every(isText)||!isObject(x.termina))throw Error('Incomplete record');
+              if(Object.hasOwn(x.termina,'bediabad')&&x.termina.bediabad!==null&&typeof x.termina.bediabad!=='string')throw Error('Invalid optional field');
+              const key=x.year+'-'+String(months.indexOf(x.monthEspanol)+1).padStart(2,'0');
+              if(records.has(key))throw Error('Duplicate month');
+              const row={year:x.year,monthEspanol:x.monthEspanol,monthHeb:x.monthHeb,molad:x.molad,comienza:x.comienza,termina:{lejatjila:x.termina.lejatjila}};
+              if(Object.hasOwn(x.termina,'bediabad'))row.termina.bediabad=x.termina.bediabad;
+              records.set(key,row);
+            }
+            for(let year=2023;year<=2027;year++)for(let m=1;m<=12;m++)if(!records.has(year+'-'+String(m).padStart(2,'0')))throw Error('Reference coverage incomplete');
+            const entries=[...records].sort(([a],[b])=>a.localeCompare(b));
+            const observed=createHash('sha256').update(JSON.stringify(entries)).digest('hex');
+            const last=entries.at(-1)[0];
+            const horizon=new Date(Date.now()+90*86400000).toISOString().slice(0,7);
+            const unchanged=observed===baseline, coverage=last>=horizon;
+            const status=!unchanged?'CHANGE_REVIEW':!coverage?'COVERAGE_LOW':'UNCHANGED_REFERENCE';
+            console.log(JSON.stringify({status,coverageOk:coverage,publicationAllowed:false}));
+            if(status!=='UNCHANGED_REFERENCE')process.exitCode=1;
+          }catch(e){console.log(JSON.stringify({status:'SOURCE_OR_VALIDATION_ERROR',publicationAllowed:false}));process.exitCode=1;}
+          JS
