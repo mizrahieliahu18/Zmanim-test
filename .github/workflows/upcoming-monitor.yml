@@ -1,0 +1,56 @@
+name: Monitor upcoming public calendar and app version
+on:
+  schedule:
+    - cron: '29 14 * * 1'
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/upcoming-monitor.yml'
+permissions:
+  contents: read
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check current and next month against observed public reference
+        run: |
+          node --input-type=module <<'JS'
+          import {createHash} from 'node:crypto';
+          const hashes={"2026-12":"a941959be47009d69c024cdcab732fd66d54bfde0187977d65208caa7f547b24","2027-01":"a82ab68e7312de0fedfbc4032ef75014acb16d30d74260a3b26341ccff3ce86c","2027-02":"ac2bebb171c2b0bfca4afe6ab062c053abb14089d5ae4e3430d23c6524a1af48","2027-03":"f8889d401318e29567bc160669acd5723995ded167435134bef308471ab883f8","2027-04":"a0687b97af4b4a75fd7f0ae549f0375de0d541d48963ef34d618a0fcbe8ed955","2027-05":"396684143449e2b6b69b4a2e03e1a3d65f25f8373df1506f6b4ab563bfcb1a03","2027-06":"3e253cc4476415e14ac3c3c50d59bc69af57c69abc19a3ccb5f9e4d26f9fe22d","2027-07":"6cbfedb1760d142327f433440309f28eb1c59b3adc39ad189b1d0a7e4c0ea673","2027-08":"ec7f28ef3d2b0ec4d1381c6f526103fb4854d07dc18f86310c3060c1bb332183","2027-09":"4e8ea282dedec6c45d307a6d6480967016306a3ba042bb31ddc477df1407145d","2027-10":"d78704ad8c799d2d0a6faaf96d3ce90ebe94352bf7b42abaf700b40735bfd97d","2027-11":"79657270edd239a5b2cdd79dc066f3857dfcbfefa1b76bb64af51c73086cfe3e","2027-12":"8995a9df3f0317dada713f8bfb5cacb4e8bd5fa12579931e530ef3b2cd7a7ce0"};
+          const stable=x=>Array.isArray(x)?x.map(stable):x!==null&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,stable(x[k])])):x;
+          const now=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Mexico_City',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+          const [y,m]=now.split('-').map(Number);
+          let issues=0;
+          for(let i=0;i<2;i++){
+            const start=new Date(Date.UTC(y,m-1+i,1)).toISOString().slice(0,10),end=new Date(Date.UTC(y,m+i,0)).toISOString().slice(0,10),key=start.slice(0,7);
+            try {
+              const u=new URL('https://www.hebcal.com/hebcal');
+              u.search=new URLSearchParams({v:'1',cfg:'json',maj:'on',min:'on',mod:'on',nx:'on',month:'x',ss:'on',mf:'on',c:'on',geo:'geoname',geonameid:'3530597',M:'on',s:'on',start,end,lg:'es'});
+              const r=await fetch(u,{redirect:'error',signal:AbortSignal.timeout(20000)});
+              if(!r.ok)throw Error('HTTP '+r.status);
+              const j=await r.json();if(!Array.isArray(j.items)||!j.items.length)throw Error('Invalid items');
+              const observed=createHash('sha256').update(JSON.stringify(stable(j.items))).digest('hex');
+              const status=!hashes[key]?'REFERENCE_REQUIRED':hashes[key]===observed?'UNCHANGED_REFERENCE':'CHANGE_REVIEW';
+              if(status!=='UNCHANGED_REFERENCE')issues++;
+              console.log(JSON.stringify({key,status,observed,publicationAllowed:false}));
+            }catch(e){issues++;console.log(JSON.stringify({key,status:'SOURCE_ERROR',error:e.message,publicationAllowed:false}));}
+          }
+          if(issues)process.exitCode=1;
+          JS
+      - name: Check public Google Play update signal
+        if: always()
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund google-play-scraper@10.1.2
+          node --input-type=module <<'JS'
+          import gplay from 'google-play-scraper';
+          const app=await gplay.app({appId:'com.davidamiga.calateret',lang:'es',country:'mx'});
+          if(app.appId!=='com.davidamiga.calateret'||typeof app.updated!=='number'||!Number.isFinite(app.updated))throw Error('Public metadata unavailable');
+          const updated=new Date(app.updated).toISOString().slice(0,10);
+          const status=updated==='2026-12-02'?'NO_NEW_DATE_SIGNAL':updated>'2026-12-02'?'UPDATE_SIGNAL_REVIEW':'OLDER_OBSERVATION_REVIEW';
+          console.log(JSON.stringify({appId:app.appId,updated,version:app.version,status,publicationAllowed:false}));
+          if(status!=='NO_NEW_DATE_SIGNAL')process.exitCode=1;
+          JS
